@@ -30,6 +30,7 @@ dependencies = [
     # Utilities
     "rich>=13.0",              # Pretty console output
     "typer>=0.9",              # CLI (future)
+    "requests>=2.31",          # HTTP client for NSE/MCX sync
 ]
 
 [project.optional-dependencies]
