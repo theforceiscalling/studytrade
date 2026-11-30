@@ -20,7 +20,7 @@
                     <!-- Symbol Selector -->
                     <div class="btn-group" role="group">
                         {% for sym in symbols %}
-                            <a href="?symbol={{ sym }}&date={{ selected_date }}" 
+                            <a href="?symbol={{ sym }}" 
                                class="btn btn-sm {% if sym == symbol %}btn-cyan{% else %}btn-outline-secondary{% endif %}">
                                 {{ sym }}
                             </a>
@@ -971,6 +971,7 @@
     }
 
     // Dynamic Live Pricing Auto-Updater for Gamma Squeeze Cockpit (every 12s)
+    const hasExplicitDate = {{ has_explicit_date|yesno:"true,false" }};
     let _gsSliderDirty = false;
     document.getElementById('spotRangeSlider')?.addEventListener('input', () => {
         _gsSliderDirty = true;
@@ -983,6 +984,10 @@
             const url = `{% url 'dashboard:api_gamma_profile' %}?symbol=${encodeURIComponent(currentSymbol)}&date=${encodeURIComponent(selectedDate)}&expiry=${encodeURIComponent(selectedExpiry)}&_t=${Date.now()}`;
             const res = await fetch(url, { cache: "no-store" });
             const data = await res.json();
+            if (data.success && data.latest_date && selectedDate && data.latest_date > selectedDate && !hasExplicitDate) {
+                window.location.href = `?symbol=${encodeURIComponent(currentSymbol)}`;
+                return;
+            }
             if (data.success && data.spot_price) {
                 const sp = Number(data.spot_price);
                 const disp = document.getElementById('simSpotDisplay');

@@ -1738,6 +1738,44 @@ def _trader_defaults() -> tuple[float, float, float, float]:
         return 0.35, 50.0, 30.0, 60.0
 
 
+def _available_gamma_dates(spot_df: pd.DataFrame, options_df: pd.DataFrame) -> list[str]:
+    """Return sorted YYYY-MM-DD dates with option chain (or spot) data."""
+    if not options_df.empty and "timestamp" in options_df.columns:
+        return sorted(d.strftime("%Y-%m-%d") for d in options_df["timestamp"].dt.date.unique())
+    if not spot_df.empty and "timestamp" in spot_df.columns:
+        return sorted(d.strftime("%Y-%m-%d") for d in spot_df["timestamp"].dt.date.unique())
+    return []
+
+
+def _apply_live_spot_and_chain(
+    symbol: str,
+    selected_date: str,
+    latest_date: str,
+    spot_close: float,
+    target_chain: pd.DataFrame,
+    sim_spot_str: str = "",
+    cache_only: bool = True,
+) -> tuple[float, pd.DataFrame]:
+    """Overlay live/delayed spot & option quotes when viewing the latest date."""
+    if sim_spot_str or not latest_date or selected_date != latest_date:
+        return spot_close, target_chain
+
+    sym_upper = symbol.upper()
+    if sym_upper in ("CRUDEOILM", "NATURALGAS"):
+        from studytrade.data.fetchers.mcx_delayed import overlay_live_mcx_on_chain
+        spot_close, target_chain = overlay_live_mcx_on_chain(symbol, spot_close, target_chain, cache_only=cache_only)
+
+    try:
+        from studytrade.live.session_engine import get_live_tick_cache
+        cached_spot = get_live_tick_cache().get_tick(symbol)
+        if cached_spot and float(cached_spot.get("last_price") or 0.0) > 0:
+            spot_close = float(cached_spot["last_price"])
+    except Exception:
+        pass
+
+    return spot_close, target_chain
+
+
 @never_cache
 def gamma_squeeze_view(request: HttpRequest) -> HttpResponse:
     default_delta, default_tp, default_sl, default_threshold = _trader_defaults()
@@ -1756,11 +1794,9 @@ def gamma_squeeze_view(request: HttpRequest) -> HttpResponse:
     spot_df = store.load_spot(symbol)
     options_df = store.load_options(symbol)
 
-    dates: list[str] = []
-    if not spot_df.empty and "timestamp" in spot_df.columns:
-        dates = [d.strftime("%Y-%m-%d") for d in spot_df["timestamp"].dt.date.unique()]
-
-    selected_date = request.GET.get("date", dates[-1] if dates else "")
+    dates = _available_gamma_dates(spot_df, options_df)
+    explicit_date = request.GET.get("date", "").strip()
+    selected_date = explicit_date if (explicit_date and explicit_date in dates) else (dates[-1] if dates else "")
 
     expiries: list[str] = []
     selected_expiry = ""
@@ -1795,9 +1831,10 @@ def gamma_squeeze_view(request: HttpRequest) -> HttpResponse:
             if selected_expiry:
                 target_chain = opt_day[opt_day["expiry"].dt.strftime("%Y-%m-%d") == selected_expiry]
 
-            if not sim_spot_str and dates and selected_date == dates[-1] and symbol in ("CRUDEOILM", "NATURALGAS"):
-                from studytrade.data.fetchers.mcx_delayed import overlay_live_mcx_on_chain
-                spot_close, target_chain = overlay_live_mcx_on_chain(symbol, spot_close, target_chain, cache_only=True)
+            latest_date = dates[-1] if dates else ""
+            spot_close, target_chain = _apply_live_spot_and_chain(
+                symbol, selected_date, latest_date, spot_close, target_chain, sim_spot_str=sim_spot_str, cache_only=True
+            )
 
             lot_size = INSTRUMENTS.get(symbol, INSTRUMENTS["NIFTY"]).lot_size
             gex_prof = compute_gex_profile(target_chain, spot_price=spot_close, lot_size=lot_size)
@@ -1844,7 +1881,7 @@ def gamma_squeeze_view(request: HttpRequest) -> HttpResponse:
 
             # Evaluate real-time Strategy Signals
             eval_spot_df = spot_slice if not spot_slice.empty else spot_df.tail(2)
-            if sim_spot_str and not eval_spot_df.empty:
+            if not eval_spot_df.empty and spot_close > 0:
                 eval_spot_df = eval_spot_df.copy()
                 eval_spot_df.loc[eval_spot_df.index[-1], "close"] = spot_close
 
@@ -1890,6 +1927,7 @@ def gamma_squeeze_view(request: HttpRequest) -> HttpResponse:
         "symbols": list(INSTRUMENTS.keys()),
         "dates": dates,
         "selected_date": selected_date,
+        "has_explicit_date": bool(explicit_date),
         "expiries": expiries,
         "selected_expiry": selected_expiry,
         "spot_price": spot_close,
@@ -1934,6 +1972,10 @@ def api_gamma_profile(request: HttpRequest) -> JsonResponse:
     if opt_df.empty:
         return JsonResponse({"error": "No option data found"}, status=404)
 
+    latest_date_str = opt_df["timestamp"].max().strftime("%Y-%m-%d") if not opt_df.empty else ""
+    if not date_str:
+        date_str = latest_date_str
+
     filtered = opt_df[opt_df["timestamp"].dt.strftime("%Y-%m-%d") == date_str]
     if expiry_str:
         filtered = filtered[filtered["expiry"].dt.strftime("%Y-%m-%d") == expiry_str]
@@ -1944,10 +1986,9 @@ def api_gamma_profile(request: HttpRequest) -> JsonResponse:
     spot_slice = spot_df[spot_df["timestamp"].dt.strftime("%Y-%m-%d") == date_str]
     default_spot = float(spot_slice["close"].iloc[-1]) if not spot_slice.empty else float(filtered["strike"].mean())
 
-    latest_date_str = opt_df["timestamp"].max().strftime("%Y-%m-%d") if not opt_df.empty else ""
-    if not sim_spot_str and date_str == latest_date_str and symbol.upper() in ("CRUDEOILM", "NATURALGAS"):
-        from studytrade.data.fetchers.mcx_delayed import overlay_live_mcx_on_chain
-        default_spot, filtered = overlay_live_mcx_on_chain(symbol, default_spot, filtered, cache_only=False)
+    default_spot, filtered = _apply_live_spot_and_chain(
+        symbol, date_str, latest_date_str, default_spot, filtered, sim_spot_str=sim_spot_str, cache_only=False
+    )
 
     spot_price = float(sim_spot_str) if sim_spot_str else default_spot
     lot_size = INSTRUMENTS.get(symbol, INSTRUMENTS["NIFTY"]).lot_size
@@ -1974,6 +2015,8 @@ def api_gamma_profile(request: HttpRequest) -> JsonResponse:
     return JsonResponse(
         {
             "success": True,
+            "date": date_str,
+            "latest_date": latest_date_str,
             "spot_price": spot_price,
             "call_wall": prof.call_wall_strike,
             "put_wall": prof.put_wall_strike,
@@ -2008,6 +2051,10 @@ def api_run_gamma_strategy(request: HttpRequest) -> JsonResponse:
         spot_df = store.load_spot(symbol)
         opt_df = store.load_options(symbol)
 
+        latest_date_str = opt_df["timestamp"].max().strftime("%Y-%m-%d") if not opt_df.empty else ""
+        if not date_str:
+            date_str = latest_date_str
+
         filtered = opt_df[opt_df["timestamp"].dt.strftime("%Y-%m-%d") == date_str]
         if expiry_str:
             filtered = filtered[filtered["expiry"].dt.strftime("%Y-%m-%d") == expiry_str]
@@ -2016,16 +2063,17 @@ def api_run_gamma_strategy(request: HttpRequest) -> JsonResponse:
         if spot_slice.empty:
             spot_slice = spot_df.tail(2)
 
-        latest_date_str = opt_df["timestamp"].max().strftime("%Y-%m-%d") if not opt_df.empty else ""
         if sim_spot_str:
             spot_slice = spot_slice.copy()
             spot_slice.loc[spot_slice.index[-1], "close"] = float(sim_spot_str)
-        elif date_str == latest_date_str and symbol.upper() in ("CRUDEOILM", "NATURALGAS") and not spot_slice.empty:
-            from studytrade.data.fetchers.mcx_delayed import overlay_live_mcx_on_chain
+        elif not spot_slice.empty:
             cur_s = float(spot_slice["close"].iloc[-1])
-            live_s, filtered = overlay_live_mcx_on_chain(symbol, cur_s, filtered, cache_only=False)
-            spot_slice = spot_slice.copy()
-            spot_slice.loc[spot_slice.index[-1], "close"] = live_s
+            live_s, filtered = _apply_live_spot_and_chain(
+                symbol, date_str, latest_date_str, cur_s, filtered, sim_spot_str=sim_spot_str, cache_only=False
+            )
+            if live_s != cur_s:
+                spot_slice = spot_slice.copy()
+                spot_slice.loc[spot_slice.index[-1], "close"] = live_s
 
         default_delta, default_tp, default_sl, default_threshold = _trader_defaults()
         threshold = float(params.get("threshold", default_threshold))
