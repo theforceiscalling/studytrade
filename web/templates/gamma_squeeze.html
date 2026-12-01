@@ -613,7 +613,7 @@
     let currentTargetDelta = {{ target_delta|default:0.35 }};
     let currentProfitTarget = {{ profit_target_pct|default:50.0 }};
     let currentStopLoss = {{ stop_loss_pct|default:30.0 }};
-    let currentThreshold = {{ squeeze_threshold|default:60.0 }};
+    let currentThreshold = {{ squeeze_threshold|default:70.0 }};
 
     function applyStrategyPreset(delta, tp, sl, label) {
         currentTargetDelta = delta;
@@ -906,7 +906,7 @@
                     target_delta: delta,
                     profit_target_pct: tp,
                     stop_loss_pct: sl,
-                    squeeze_score_threshold: 50.0,
+                    squeeze_score_threshold: 70.0,
                     sync_auto_trader: true
                 })
             });

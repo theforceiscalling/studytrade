@@ -118,8 +118,18 @@ class GammaSqueezeStrategy(BaseStrategy):
 
         signals: list[TradeSignal] = []
 
+        bullish_ok = profile.call_squeeze_score >= self.squeeze_score_threshold
+        bearish_ok = self.allow_bearish and profile.put_cascade_score >= self.squeeze_score_threshold
+
+        # Keep only the stronger direction when both sides clear the threshold
+        if bullish_ok and bearish_ok:
+            if profile.put_cascade_score > profile.call_squeeze_score:
+                bullish_ok = False
+            else:
+                bearish_ok = False
+
         # 1. Bullish Gamma Squeeze Trigger
-        if profile.call_squeeze_score >= self.squeeze_score_threshold:
+        if bullish_ok:
             direction = (
                 SignalDirection.BULL_CALL_SPREAD
                 if self.use_spreads
@@ -145,7 +155,7 @@ class GammaSqueezeStrategy(BaseStrategy):
             )
 
         # 2. Bearish Gamma Cascade Trigger
-        if self.allow_bearish and profile.put_cascade_score >= self.squeeze_score_threshold:
+        if bearish_ok:
             direction = (
                 SignalDirection.BEAR_PUT_SPREAD
                 if self.use_spreads

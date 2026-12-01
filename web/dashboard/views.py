@@ -473,9 +473,12 @@ def paper_view(request: HttpRequest) -> HttpResponse:
             if sym in ("CRUDEOILM", "NATURALGAS"):
                 from studytrade.data.fetchers.mcx_delayed import overlay_live_mcx_on_chain
                 spot_close, opt_slice = overlay_live_mcx_on_chain(sym, spot_close, opt_slice, cache_only=True)
-                if not spot_slice.empty:
-                    spot_slice = spot_slice.copy()
-                    spot_slice.loc[spot_slice.index[-1], "close"] = spot_close
+            else:
+                from studytrade.data.fetchers.nse_delayed import overlay_live_nse_on_chain
+                spot_close, opt_slice = overlay_live_nse_on_chain(sym, spot_close, opt_slice, cache_only=True)
+            if not spot_slice.empty:
+                spot_slice = spot_slice.copy()
+                spot_slice.loc[spot_slice.index[-1], "close"] = spot_close
 
             from studytrade.strategy.signals.gamma_squeeze import GammaSqueezeStrategy
             cfg_delta, cfg_tp, cfg_sl, cfg_thresh = _trader_defaults()
@@ -1732,10 +1735,10 @@ def _trader_defaults() -> tuple[float, float, float, float]:
             float(cfg.get("target_delta", 0.35)),
             float(cfg.get("profit_target_pct", 50.0)),
             float(cfg.get("stop_loss_pct", 30.0)),
-            float(cfg.get("min_confidence_pct", 60.0)),
+            float(cfg.get("min_confidence_pct", 70.0)),
         )
     except Exception:
-        return 0.35, 50.0, 30.0, 60.0
+        return 0.35, 50.0, 30.0, 70.0
 
 
 def _available_gamma_dates(spot_df: pd.DataFrame, options_df: pd.DataFrame) -> list[str]:
@@ -1753,6 +1756,7 @@ def _apply_live_spot_and_chain(
     latest_date: str,
     spot_close: float,
     target_chain: pd.DataFrame,
+    expiry_str: str = "",
     sim_spot_str: str = "",
     cache_only: bool = True,
 ) -> tuple[float, pd.DataFrame]:
@@ -1764,6 +1768,11 @@ def _apply_live_spot_and_chain(
     if sym_upper in ("CRUDEOILM", "NATURALGAS"):
         from studytrade.data.fetchers.mcx_delayed import overlay_live_mcx_on_chain
         spot_close, target_chain = overlay_live_mcx_on_chain(symbol, spot_close, target_chain, cache_only=cache_only)
+    else:
+        from studytrade.data.fetchers.nse_delayed import overlay_live_nse_on_chain
+        spot_close, target_chain = overlay_live_nse_on_chain(
+            symbol, spot_close, target_chain, expiry_str=expiry_str or None, cache_only=cache_only
+        )
 
     try:
         from studytrade.live.session_engine import get_live_tick_cache
@@ -1833,7 +1842,14 @@ def gamma_squeeze_view(request: HttpRequest) -> HttpResponse:
 
             latest_date = dates[-1] if dates else ""
             spot_close, target_chain = _apply_live_spot_and_chain(
-                symbol, selected_date, latest_date, spot_close, target_chain, sim_spot_str=sim_spot_str, cache_only=True
+                symbol,
+                selected_date,
+                latest_date,
+                spot_close,
+                target_chain,
+                expiry_str=selected_expiry,
+                sim_spot_str=sim_spot_str,
+                cache_only=True,
             )
 
             lot_size = INSTRUMENTS.get(symbol, INSTRUMENTS["NIFTY"]).lot_size
@@ -1987,7 +2003,14 @@ def api_gamma_profile(request: HttpRequest) -> JsonResponse:
     default_spot = float(spot_slice["close"].iloc[-1]) if not spot_slice.empty else float(filtered["strike"].mean())
 
     default_spot, filtered = _apply_live_spot_and_chain(
-        symbol, date_str, latest_date_str, default_spot, filtered, sim_spot_str=sim_spot_str, cache_only=False
+        symbol,
+        date_str,
+        latest_date_str,
+        default_spot,
+        filtered,
+        expiry_str=expiry_str,
+        sim_spot_str=sim_spot_str,
+        cache_only=False,
     )
 
     spot_price = float(sim_spot_str) if sim_spot_str else default_spot
@@ -2069,7 +2092,14 @@ def api_run_gamma_strategy(request: HttpRequest) -> JsonResponse:
         elif not spot_slice.empty:
             cur_s = float(spot_slice["close"].iloc[-1])
             live_s, filtered = _apply_live_spot_and_chain(
-                symbol, date_str, latest_date_str, cur_s, filtered, sim_spot_str=sim_spot_str, cache_only=False
+                symbol,
+                date_str,
+                latest_date_str,
+                cur_s,
+                filtered,
+                expiry_str=expiry_str,
+                sim_spot_str=sim_spot_str,
+                cache_only=False,
             )
             if live_s != cur_s:
                 spot_slice = spot_slice.copy()

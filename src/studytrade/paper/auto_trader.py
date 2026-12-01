@@ -37,7 +37,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "profit_target_pct": 50.0,
     "stop_loss_pct": 30.0,
     "target_delta": 0.35,
-    "min_confidence_pct": 60.0,
+    "min_confidence_pct": 70.0,
     "max_capital_per_trade": 5000.0,
     "total_capital_limit": 20000.0,
     "max_open_positions": 3,
@@ -220,6 +220,7 @@ class AutoTrader:
         opened_trades: list[dict[str, Any]] = []
 
         from studytrade.data.store import DataStore
+        from studytrade.notifications.telegram import notify_signal_detected, notify_trade_opened
         from studytrade.paper.signal_log import SignalLog
         from studytrade.strategy.signals.gamma_squeeze import GammaSqueezeStrategy
 
@@ -231,7 +232,7 @@ class AutoTrader:
         store = DataStore(self.data_dir)
         signal_log = SignalLog(self.journal.db_path)
 
-        for sym in ["NIFTY", "BANKNIFTY", "FINNIFTY"]:
+        for sym in list(INSTRUMENTS.keys()):
             try:
                 spot_df = store.load_spot(sym)
                 opt_df = store.load_options(sym)
@@ -240,9 +241,22 @@ class AutoTrader:
 
                 latest_ts = opt_df["timestamp"].max()
                 opt_slice = opt_df[opt_df["timestamp"] == latest_ts]
+                if "expiry" in opt_slice.columns and not opt_slice.empty:
+                    front_exp = opt_slice["expiry"].min()
+                    opt_slice = opt_slice[opt_slice["expiry"] == front_exp]
                 spot_slice = spot_df.tail(10)
                 spot_close = float(spot_df["close"].iloc[-1])
                 data_date = pd.to_datetime(latest_ts).strftime("%Y-%m-%d")
+
+                if sym in ("CRUDEOILM", "NATURALGAS"):
+                    from studytrade.data.fetchers.mcx_delayed import overlay_live_mcx_on_chain
+                    spot_close, opt_slice = overlay_live_mcx_on_chain(sym, spot_close, opt_slice, cache_only=True)
+                else:
+                    from studytrade.data.fetchers.nse_delayed import overlay_live_nse_on_chain
+                    spot_close, opt_slice = overlay_live_nse_on_chain(sym, spot_close, opt_slice, cache_only=True)
+                if not spot_slice.empty and spot_close > 0:
+                    spot_slice = spot_slice.copy()
+                    spot_slice.loc[spot_slice.index[-1], "close"] = spot_close
 
                 strat = GammaSqueezeStrategy(
                     target_delta=target_delta,
@@ -268,7 +282,7 @@ class AutoTrader:
                     req_cap = float(rec.get("capital_per_lot", entry_price * lot_size))
                     expiry = str(opt_slice["expiry"].iloc[0])[:10] if "expiry" in opt_slice.columns else ""
 
-                    signal_id = signal_log.record_if_new({
+                    sig_payload = {
                         "signal_key": signal_log.make_key(sym, data_date, direction),
                         "data_date": data_date,
                         "underlying": sym,
@@ -285,9 +299,12 @@ class AutoTrader:
                         "capital_required": req_cap,
                         "reason": sig.reason,
                         "params_json": params,
-                    })
+                    }
+                    signal_id = signal_log.record_if_new(sig_payload)
                     if signal_id is None:
                         continue  # already seen and handled in an earlier cycle
+
+                    notify_signal_detected(sig_payload)
 
                     skip = None
                     if not auto_buy_on:
@@ -332,7 +349,7 @@ class AutoTrader:
                     )
                     signal_log.set_action(signal_id, "EXECUTED", "Paper position opened", pos_id, entry_time)
 
-                    opened_trades.append({
+                    trade_info = {
                         "id": pos_id,
                         "symbol": c_sym,
                         "underlying_symbol": sym,
@@ -342,7 +359,9 @@ class AutoTrader:
                         "lot_size": lot_size,
                         "confidence": round(sig.strength * 100, 1),
                         "capital_deployed": req_cap,
-                    })
+                    }
+                    opened_trades.append(trade_info)
+                    notify_trade_opened(trade_info)
                     available_capital -= req_cap
                     existing_underlyings.add(sym)
                     existing_symbols.add(c_sym)
@@ -375,6 +394,12 @@ class AutoTrader:
             logger.warning("NSE delayed sync error in run_cycle: %s", e)
 
         closed = self.evaluate_and_auto_square_off()
+        for c in closed:
+            try:
+                from studytrade.notifications.telegram import notify_trade_closed
+                notify_trade_closed(c)
+            except Exception:
+                pass
         opened = self.evaluate_and_auto_buy()
 
         open_positions = self.journal.get_open_positions()

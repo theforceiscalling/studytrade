@@ -401,6 +401,17 @@ class BhavcopyImporter:
                 if day == last_stored and (day != today or cached):
                     day += timedelta(days=1)
                     continue
+                if day == today:
+                    from studytrade.data.fetchers.nse_delayed import _is_nse_market_open_ist
+                    if _is_nse_market_open_ist():
+                        try:
+                            res = self.sync_today_from_live_chain(symbols=symbols)
+                            if res.get("status") == "success":
+                                synced.append(f"{day.isoformat()} (live chain)")
+                                day += timedelta(days=1)
+                                continue
+                        except Exception as e:
+                            logger.debug("Live market-hours chain sync failed: %s", e)
                 try:
                     self.sync_date(day, symbols=symbols, save_to_store=True)
                     synced.append(day.isoformat())
@@ -476,16 +487,16 @@ class BhavcopyImporter:
         resolved_date = datetime.now().date().isoformat()
 
         for sym in target_symbols:
-            chain_data = fetcher.fetch_index_chain(sym)
-            if not chain_data:
-                continue
-            spot_val = float(chain_data.get("spot_price") or 0.0)
-            ts_raw = chain_data.get("timestamp")
-            expiry_str = chain_data.get("expiry")
-            strikes = chain_data.get("strikes", [])
-            if not strikes or spot_val <= 0:
+            chains = fetcher.fetch_multi_expiry_chains(sym)
+            if not chains:
                 continue
 
+            first_valid = next((c for c in chains if c.get("strikes") and float(c.get("spot_price") or 0.0) > 0), None)
+            if not first_valid:
+                continue
+
+            spot_val = float(first_valid["spot_price"])
+            ts_raw = first_valid.get("timestamp")
             today_ts = pd.to_datetime(ts_raw, format="mixed", dayfirst=True).tz_localize(TIMEZONE)
             today_date_str = today_ts.strftime("%Y-%m-%d")
             resolved_date = today_date_str
@@ -509,7 +520,7 @@ class BhavcopyImporter:
             spot_df = pd.concat([spot_df, new_spot_row], ignore_index=True)
             self.store.save_spot(spot_df, sym)
 
-            # Update options
+            # Update options across all weekly & monthly expiries for the current month
             try:
                 opt_df = self.store.load_options(sym)
                 opt_df = opt_df[opt_df["timestamp"].dt.strftime("%Y-%m-%d") != today_date_str]
@@ -517,44 +528,52 @@ class BhavcopyImporter:
                 opt_df = pd.DataFrame(columns=OPTION_COLUMNS)
 
             opt_rows = []
-            for row in strikes:
-                k = float(row.get("strikePrice") or 0.0)
-                for opt_tp in ("CE", "PE"):
-                    sub = row.get(opt_tp)
-                    if not sub:
-                        continue
-                    ltp = float(sub.get("lastPrice") or 0.0)
-                    if ltp <= 0:
-                        continue
-                    bid = float(sub.get("buyPrice1") or ltp * 0.99)
-                    ask = float(sub.get("sellPrice1") or ltp * 1.01)
-                    iv = float(sub.get("impliedVolatility") or 15.0) / 100.0
-                    if iv <= 0.01:
-                        iv = 0.15
-                    oi = int(sub.get("openInterest") or 0)
-                    vol = int(sub.get("totalTradedVolume") or 0)
+            seen_keys: set[tuple[str, float, str]] = set()
+            for chain_data in chains:
+                expiry_str = chain_data.get("expiry")
+                strikes = chain_data.get("strikes", [])
+                for row in strikes:
+                    k = float(row.get("strikePrice") or 0.0)
+                    for opt_tp in ("CE", "PE"):
+                        sub = row.get(opt_tp)
+                        if not sub:
+                            continue
+                        ltp = float(sub.get("lastPrice") or 0.0)
+                        if ltp <= 0:
+                            continue
+                        bid = float(sub.get("buyPrice1") or ltp * 0.99)
+                        ask = float(sub.get("sellPrice1") or ltp * 1.01)
+                        iv = float(sub.get("impliedVolatility") or 15.0) / 100.0
+                        if iv <= 0.01:
+                            iv = 0.15
+                        oi = int(sub.get("openInterest") or 0)
+                        vol = int(sub.get("totalTradedVolume") or 0)
 
-                    exp_raw = sub.get("expiryDate") or expiry_str
-                    exp_dt = pd.to_datetime(exp_raw, format="mixed", dayfirst=True).tz_localize(TIMEZONE)
-                    std_sym = fetcher.format_contract_symbol(sym, exp_raw, k, opt_tp)
+                        exp_raw = sub.get("expiryDate") or expiry_str
+                        exp_dt = pd.to_datetime(exp_raw, format="mixed", dayfirst=True).tz_localize(TIMEZONE)
+                        dedup_key = (str(exp_dt)[:10], k, opt_tp)
+                        if dedup_key in seen_keys:
+                            continue
+                        seen_keys.add(dedup_key)
+                        std_sym = fetcher.format_contract_symbol(sym, exp_raw, k, opt_tp)
 
-                    opt_rows.append({
-                        "timestamp": today_ts,
-                        "symbol": std_sym,
-                        "underlying_symbol": sym,
-                        "expiry": exp_dt,
-                        "strike": k,
-                        "option_type": opt_tp,
-                        "open": round(ltp * 0.98, 2),
-                        "high": round(ltp * 1.05, 2),
-                        "low": round(ltp * 0.95, 2),
-                        "close": round(ltp, 2),
-                        "bid": round(bid, 2),
-                        "ask": round(ask, 2),
-                        "volume": vol,
-                        "open_interest": oi,
-                        "implied_volatility": round(iv, 4),
-                    })
+                        opt_rows.append({
+                            "timestamp": today_ts,
+                            "symbol": std_sym,
+                            "underlying_symbol": sym,
+                            "expiry": exp_dt,
+                            "strike": k,
+                            "option_type": opt_tp,
+                            "open": round(ltp * 0.98, 2),
+                            "high": round(ltp * 1.05, 2),
+                            "low": round(ltp * 0.95, 2),
+                            "close": round(ltp, 2),
+                            "bid": round(bid, 2),
+                            "ask": round(ask, 2),
+                            "volume": vol,
+                            "open_interest": oi,
+                            "implied_volatility": round(iv, 4),
+                        })
 
             if opt_rows:
                 new_opts_df = pd.DataFrame(opt_rows)

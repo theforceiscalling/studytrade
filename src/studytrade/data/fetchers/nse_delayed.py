@@ -62,6 +62,7 @@ class NSEOptionChainFetcher:
         self._session: requests.Session | None = None
         self._last_fetch_time: dict[str, float] = {}
         self._cached_results: dict[str, dict[str, Any]] = {}
+        self._expiry_cache: dict[str, tuple[float, list[str]]] = {}
         self._last_sync_stats: dict[str, Any] = {
             "last_synced": None,
             "ticks_updated": 0,
@@ -105,6 +106,79 @@ class NSEOptionChainFetcher:
         day = dt.strftime("%d")
         return f"{underlying.upper()}{day}{mon}{strike_int}{opt_type.upper()}"
 
+    def get_expiry_dates(self, symbol: str = "NIFTY") -> list[str]:
+        """Return all available NSE expiry date strings (DD-Mon-YYYY) for symbol."""
+        now = time.time()
+        cached = self._expiry_cache.get(symbol)
+        eff_ttl = 300 if _is_nse_market_open_ist() else self._off_hours_ttl_seconds
+        if cached and (now - cached[0]) < eff_ttl and cached[1]:
+            return list(cached[1])
+
+        info_url = self.CONTRACT_INFO_API.format(symbol=symbol)
+        sess = self._get_session()
+        exp_dates: list[str] = []
+        for attempt in range(2):
+            r_info = sess.get(info_url, timeout=5)
+            if r_info.status_code == 200:
+                exp_dates = list(r_info.json().get("expiryDates", []))
+                break
+            if attempt == 0 and r_info.status_code in (401, 403, 404):
+                with self._lock:
+                    self._session = None
+                sess = self._get_session()
+            else:
+                break
+
+        if exp_dates:
+            self._expiry_cache[symbol] = (now, exp_dates)
+        return exp_dates
+
+    def get_month_expiries(self, symbol: str = "NIFTY") -> list[str]:
+        """Return all weekly and monthly expiry dates in the current month (or next available)."""
+        exp_dates = self.get_expiry_dates(symbol)
+        if not exp_dates:
+            return []
+        today = datetime.now(IST).date()
+        month_exps: list[str] = []
+        for exp_str in exp_dates:
+            for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d"):
+                try:
+                    dt = datetime.strptime(exp_str, fmt).date()
+                    if dt.year == today.year and dt.month == today.month and dt >= today:
+                        month_exps.append(exp_str)
+                    break
+                except ValueError:
+                    continue
+        return month_exps if month_exps else [exp_dates[0]]
+
+    def get_cached_chain(self, symbol: str, expiry: str | None = None) -> dict[str, Any] | None:
+        """Return cached NSE option chain without making a network request."""
+        if expiry:
+            return self._cached_results.get(f"{symbol}|{expiry}")
+        for key, val in self._cached_results.items():
+            if key.startswith(f"{symbol}|") and val:
+                return val
+        return None
+
+    def fetch_multi_expiry_chains(
+        self, symbol: str = "NIFTY", expiries: list[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """Fetch option chains for all current-month weekly & monthly expiries in parallel."""
+        target_expiries = expiries or self.get_month_expiries(symbol)
+        if not target_expiries:
+            return []
+        chains: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=min(5, len(target_expiries))) as pool:
+            futs = [pool.submit(self.fetch_index_chain, symbol, exp) for exp in target_expiries]
+            for fut in futs:
+                try:
+                    res = fut.result()
+                    if res:
+                        chains.append(res)
+                except Exception as exc:
+                    logger.warning("Multi-expiry fetch error for %s: %s", symbol, exc)
+        return chains
+
     def fetch_index_chain(self, symbol: str = "NIFTY", expiry: str | None = None) -> dict[str, Any] | None:
         """
         Fetch option chain snapshot for an index from NSE website.
@@ -121,22 +195,9 @@ class NSEOptionChainFetcher:
         try:
             target_expiry = expiry
             if not target_expiry:
-                info_url = self.CONTRACT_INFO_API.format(symbol=symbol)
-                r_info = sess.get(info_url, timeout=5)
-                if r_info.status_code == 200:
-                    exp_dates = r_info.json().get("expiryDates", [])
-                    if exp_dates:
-                        target_expiry = exp_dates[0]
-                elif r_info.status_code in (401, 403, 404):
-                    # Session expired or blocked, re-initialize
-                    with self._lock:
-                        self._session = None
-                    sess = self._get_session()
-                    r_info = sess.get(info_url, timeout=5)
-                    if r_info.status_code == 200:
-                        exp_dates = r_info.json().get("expiryDates", [])
-                        if exp_dates:
-                            target_expiry = exp_dates[0]
+                exp_dates = self.get_expiry_dates(symbol)
+                if exp_dates:
+                    target_expiry = exp_dates[0]
 
             if not target_expiry:
                 logger.warning(f"No expiry date resolved for {symbol}")
@@ -166,6 +227,7 @@ class NSEOptionChainFetcher:
             }
             self._last_fetch_time[cache_key] = now
             self._cached_results[cache_key] = result
+            self._cached_results[f"{symbol}|{target_expiry}"] = result
             return result
         except Exception as exc:
             logger.error(f"Error fetching NSE option chain for {symbol}: {exc}")
@@ -300,12 +362,13 @@ class NSEOptionChainFetcher:
         nse_results: list[tuple[str, dict[str, Any] | None]] = []
         mcx_results: list[tuple[str, dict[str, Any] | None]] = []
 
-        with ThreadPoolExecutor(max_workers=5) as pool:
-            nse_futs = {pool.submit(self.fetch_index_chain, sym): sym for sym in nse_syms}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            nse_futs = {pool.submit(self.fetch_multi_expiry_chains, sym): sym for sym in nse_syms}
             mcx_futs = {pool.submit(mcx_fetcher.fetch_option_chain, sym, exp, force): sym for sym, exp in mcx_list}
             for fut, sym in nse_futs.items():
                 try:
-                    nse_results.append((sym, fut.result()))
+                    for ch in fut.result() or []:
+                        nse_results.append((sym, ch))
                 except Exception as exc:
                     logger.warning("NSE parallel fetch error for %s: %s", sym, exc)
             for fut, sym in mcx_futs.items():
@@ -410,3 +473,115 @@ def get_nse_delayed_fetcher() -> NSEOptionChainFetcher:
     if _fetcher_instance is None:
         _fetcher_instance = NSEOptionChainFetcher()
     return _fetcher_instance
+
+
+def _to_nse_expiry(expiry_str: str | None) -> str | None:
+    """Convert YYYY-MM-DD expiry string to NSE DD-Mon-YYYY format if needed."""
+    if not expiry_str:
+        return None
+    s = expiry_str.strip()[:10]
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%d-%b-%Y")
+        except ValueError:
+            continue
+    return expiry_str.strip()
+
+
+def overlay_live_nse_on_chain(
+    symbol: str,
+    spot_close: float,
+    opt_slice: Any,
+    expiry_str: str | None = None,
+    cache_only: bool = False,
+) -> tuple[float, Any]:
+    """
+    Overlay live/delayed NSE option chain quotes (LTP, bid, ask, OI, volume, IV)
+    onto a DataStore option slice and warm LiveTickCache.
+    """
+    sym = symbol.upper().strip()
+    if opt_slice is None or opt_slice.empty:
+        return spot_close, opt_slice
+
+    fetcher = get_nse_delayed_fetcher()
+    nse_exp = _to_nse_expiry(expiry_str)
+    if not nse_exp and "expiry" in opt_slice.columns:
+        try:
+            nse_exp = _to_nse_expiry(str(opt_slice["expiry"].min())[:10])
+        except Exception:
+            nse_exp = None
+
+    chain = fetcher.get_cached_chain(sym, nse_exp) if cache_only else fetcher.fetch_index_chain(sym, nse_exp)
+    if not chain or float(chain.get("spot_price") or 0.0) <= 0:
+        return spot_close, opt_slice
+
+    live_spot = float(chain["spot_price"])
+    exp_str = str(chain.get("expiry") or "")
+    ts_str = chain.get("timestamp") or datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+    tick_cache = get_live_tick_cache()
+
+    quote_lookup: dict[tuple[float, str], dict[str, Any]] = {}
+    for row in chain.get("strikes", []):
+        strike = round(float(row.get("strikePrice") or 0.0), 2)
+        for ot in ("CE", "PE"):
+            leg = row.get(ot)
+            if not leg:
+                continue
+            ltp = float(leg.get("lastPrice") or 0.0)
+            if ltp <= 0:
+                continue
+            quote_lookup[(strike, ot)] = leg
+            std_sym = fetcher.format_contract_symbol(sym, exp_str, strike, ot)
+            attr_key = f"{sym}|{float(strike)}|{ot}"
+            nse_tick = {
+                "symbol": std_sym,
+                "underlying": sym,
+                "strike": strike,
+                "option_type": ot,
+                "last_price": ltp,
+                "bid": float(leg.get("buyPrice1") or ltp),
+                "ask": float(leg.get("sellPrice1") or ltp),
+                "close": ltp,
+                "open_interest": int(leg.get("openInterest") or 0),
+                "volume": int(leg.get("totalTradedVolume") or 0),
+                "is_fresh": True,
+                "timestamp": ts_str,
+            }
+            tick_cache.update_tick(std_sym, nse_tick)
+            tick_cache.update_tick(attr_key, nse_tick)
+
+    tick_cache.update_tick(
+        sym,
+        {
+            "symbol": sym,
+            "last_price": live_spot,
+            "is_fresh": True,
+            "timestamp": ts_str,
+        },
+    )
+
+    if not quote_lookup:
+        return live_spot, opt_slice
+
+    df = opt_slice.copy()
+    for idx, r in df.iterrows():
+        key = (round(float(r.get("strike", 0.0)), 2), str(r.get("option_type", "")).upper())
+        leg = quote_lookup.get(key)
+        if not leg:
+            continue
+        ltp = float(leg["lastPrice"])
+        df.at[idx, "close"] = ltp
+        if "bid" in df.columns:
+            df.at[idx, "bid"] = float(leg.get("buyPrice1") or ltp)
+        if "ask" in df.columns:
+            df.at[idx, "ask"] = float(leg.get("sellPrice1") or ltp)
+        if "open_interest" in df.columns and int(leg.get("openInterest") or 0) > 0:
+            df.at[idx, "open_interest"] = int(leg["openInterest"])
+        if "volume" in df.columns and int(leg.get("totalTradedVolume") or 0) > 0:
+            df.at[idx, "volume"] = int(leg["totalTradedVolume"])
+        if "implied_volatility" in df.columns and float(leg.get("impliedVolatility") or 0.0) > 0:
+            iv_val = float(leg["impliedVolatility"]) / 100.0
+            if iv_val > 0.01:
+                df.at[idx, "implied_volatility"] = round(iv_val, 4)
+
+    return live_spot, df
