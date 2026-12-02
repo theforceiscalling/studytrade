@@ -112,6 +112,18 @@ class AutoTrader:
             if entry_price <= 0.0:
                 continue
 
+            # Skip instant exit evaluation within 60s of entry (prevents stale/crossed-tick whipsaw)
+            entry_time_raw = pos.get("entry_time")
+            if entry_time_raw:
+                try:
+                    entry_dt = pd.to_datetime(entry_time_raw).to_pydatetime()
+                    if entry_dt.tzinfo is not None:
+                        entry_dt = entry_dt.replace(tzinfo=None)
+                    if 0 <= (now - entry_dt).total_seconds() < 60:
+                        continue
+                except Exception:
+                    pass
+
             target_price = float(pos.get("target_price") or (entry_price * (1.0 + target_pct / 100.0)))
             stop_loss_price = float(pos.get("stop_loss_price") or (entry_price * (1.0 - sl_pct / 100.0)))
 
@@ -376,9 +388,23 @@ class AutoTrader:
         return opened_trades
 
     def run_cycle(self) -> dict[str, Any]:
-        """Run one autonomous cycle; serialised so the scheduler and manual button never double-trade."""
+        """Run one autonomous cycle; serialised across threads and processes."""
+        import os
+        import time
+
+        lock_path = self.data_dir / ".auto_trader.lock"
         with _CYCLE_LOCK:
-            return self._run_cycle_unlocked()
+            try:
+                if lock_path.exists() and (time.time() - lock_path.stat().st_mtime) > 300:
+                    lock_path.unlink(missing_ok=True)
+                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
+            except OSError:
+                return {"opened_trades": [], "closed_trades": [], "skipped": "locked"}
+            try:
+                return self._run_cycle_unlocked()
+            finally:
+                lock_path.unlink(missing_ok=True)
 
     def _run_cycle_unlocked(self) -> dict[str, Any]:
         """

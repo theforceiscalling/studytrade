@@ -217,11 +217,19 @@ class NSEOptionChainFetcher:
             raw_data = r_chain.json()
             records = raw_data.get("records", {})
             spot_price = float(records.get("underlyingValue") or 0.0)
+            exp_iso = ""
+            for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d"):
+                try:
+                    exp_iso = datetime.strptime(target_expiry, fmt).strftime("%Y-%m-%d")
+                    break
+                except ValueError:
+                    continue
 
             result = {
                 "symbol": symbol,
                 "spot_price": spot_price,
                 "expiry": target_expiry,
+                "expiry_iso": exp_iso,
                 "timestamp": records.get("timestamp") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "strikes": records.get("data", []),
             }
@@ -248,6 +256,13 @@ class NSEOptionChainFetcher:
         spot = float(chain_data.get("spot_price") or 0.0)
         exp = str(chain_data.get("expiry") or "")
         exp_iso = str(chain_data.get("expiry_iso") or "")
+        if not exp_iso and exp:
+            for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d"):
+                try:
+                    exp_iso = datetime.strptime(exp.strip()[:11], fmt).strftime("%Y-%m-%d")
+                    break
+                except ValueError:
+                    continue
         ts = chain_data.get("timestamp") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         updated_count = 0
 
@@ -298,12 +313,12 @@ class NSEOptionChainFetcher:
                 tick_cache.update_tick(attr_key, tick_data)
                 updated_count += 1
 
-                # Match open positions by (underlying, strike, option_type) and expiry if specified
+                # Match open positions by (underlying, strike, option_type) and exact expiry
                 match_key = (sym.upper(), strike, opt_type.upper())
                 if match_key in open_pos_attr_map and ltp > 0:
                     for matched_pos in open_pos_attr_map[match_key]:
                         pos_exp = str(matched_pos.get("expiry", ""))[:10]
-                        if exp_iso and pos_exp and pos_exp != exp_iso and pos_exp[:7] != exp_iso[:7]:
+                        if exp_iso and pos_exp and pos_exp != exp_iso:
                             continue
                         pos_sym = matched_pos["symbol"]
                         custom_tick = tick_data.copy()

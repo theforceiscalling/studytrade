@@ -148,7 +148,12 @@ def start_auto_sync(
                     run_refresh(data_dir, symbols)
                     next_refresh = time.time() + interval_seconds
                 run_trader_cycle(data_dir)
-                _stop.wait(trader_interval_seconds)
+                try:
+                    from studytrade.data.fetchers.nse_delayed import _is_nse_market_open_ist
+                    wait_secs = 120 if _is_nse_market_open_ist() else trader_interval_seconds
+                except Exception:
+                    wait_secs = trader_interval_seconds
+                _stop.wait(wait_secs)
 
         _thread = threading.Thread(target=_loop, name="studytrade-auto-sync", daemon=True)
         _thread.start()
