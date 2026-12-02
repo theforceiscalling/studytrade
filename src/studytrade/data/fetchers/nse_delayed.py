@@ -364,8 +364,8 @@ class NSEOptionChainFetcher:
         spots_synced: dict[str, float] = {}
         updated_pos_symbols: set[str] = set()
 
-        # 1. Fetch NSE Equity Indices and MCX Commodities in parallel
-        nse_syms = [s for s in symbols if s.upper() not in MCX_SYMBOLS]
+        # 1. Fetch NSE Equity Indices (only during NSE hours unless forced) and MCX Commodities in parallel
+        nse_syms = [s for s in symbols if s.upper() not in MCX_SYMBOLS] if (force or _is_nse_market_open_ist()) else []
         mcx_targets: set[tuple[str, str | None]] = {("CRUDEOILM", None), ("NATURALGAS", None)}
         for p in open_positions:
             und = str(p.get("underlying_symbol", "")).upper()

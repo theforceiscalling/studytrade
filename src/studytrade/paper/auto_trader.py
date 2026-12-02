@@ -244,7 +244,10 @@ class AutoTrader:
         store = DataStore(self.data_dir)
         signal_log = SignalLog(self.journal.db_path)
 
-        for sym in list(INSTRUMENTS.keys()):
+        from studytrade.data.fetchers.nse_delayed import _is_nse_market_open_ist
+
+        target_symbols = list(INSTRUMENTS.keys()) if _is_nse_market_open_ist() else ["CRUDEOILM", "NATURALGAS"]
+        for sym in target_symbols:
             try:
                 spot_df = store.load_spot(sym)
                 opt_df = store.load_options(sym)
