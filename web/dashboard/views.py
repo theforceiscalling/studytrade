@@ -1736,11 +1736,11 @@ def _trader_defaults() -> tuple[float, float, float, float]:
         return (
             float(cfg.get("target_delta", 0.35)),
             float(cfg.get("profit_target_pct", 50.0)),
-            float(cfg.get("stop_loss_pct", 30.0)),
+            float(cfg.get("stop_loss_pct", 25.0)),
             float(cfg.get("min_confidence_pct", 70.0)),
         )
     except Exception:
-        return 0.35, 50.0, 30.0, 70.0
+        return 0.35, 50.0, 25.0, 70.0
 
 
 def _available_gamma_dates(spot_df: pd.DataFrame, options_df: pd.DataFrame) -> list[str]:

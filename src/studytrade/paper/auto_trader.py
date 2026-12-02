@@ -35,7 +35,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "auto_buy": True,
     "auto_squareoff": True,
     "profit_target_pct": 50.0,
-    "stop_loss_pct": 30.0,
+    "stop_loss_pct": 25.0,
     "target_delta": 0.35,
     "min_confidence_pct": 70.0,
     "max_capital_per_trade": 5000.0,
