@@ -149,8 +149,12 @@ def start_auto_sync(
                     next_refresh = time.time() + interval_seconds
                 run_trader_cycle(data_dir)
                 try:
+                    from datetime import time as dtime, timedelta, timezone
                     from studytrade.data.fetchers.nse_delayed import _is_nse_market_open_ist
-                    wait_secs = 120 if _is_nse_market_open_ist() else trader_interval_seconds
+
+                    now_ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+                    is_mcx_open = now_ist.weekday() < 5 and dtime(9, 0) <= now_ist.time() <= dtime(23, 30)
+                    wait_secs = 120 if (_is_nse_market_open_ist() or is_mcx_open) else trader_interval_seconds
                 except Exception:
                     wait_secs = trader_interval_seconds
                 _stop.wait(wait_secs)
