@@ -276,6 +276,7 @@
                                 <span class="badge bg-dark border border-secondary">{{ sig.underlying_symbol }}</span>
                                 <span class="font-monospace ms-1">{{ sig.strike }}</span>
                                 <div class="small text-muted font-monospace sig-spot" style="font-size: 0.72rem;">Spot: ₹{{ sig.spot_price|floatformat:1 }}</div>
+                                <div class="small text-info font-monospace" style="font-size: 0.68rem;">Generated: {{ sig.generated_at }}</div>
                             </td>
                             <td class="font-monospace text-info">{{ sig.target_delta }}</td>
                             <td class="font-monospace">

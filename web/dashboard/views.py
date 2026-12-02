@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -524,6 +525,7 @@ def paper_view(request: HttpRequest) -> HttpResponse:
                             "lot_size": rec.get("lot_size", 25),
                             "capital_required": rec.get("capital_per_lot", 2500.0),
                             "confidence_pct": round(s.strength * 100, 1),
+                            "generated_at": datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d %H:%M:%S IST"),
                             "reason": s.reason,
                             "is_recommended": True,
                         }
@@ -1924,6 +1926,7 @@ def gamma_squeeze_view(request: HttpRequest) -> HttpResponse:
                     {
                         "direction": sig.direction.value,
                         "strength": round(sig.strength * 100, 1),
+                        "generated_at": datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d %H:%M:%S IST"),
                         "reason": sig.reason,
                         "target_delta": sig.target_delta,
                         "min_dte": sig.min_dte,
@@ -2139,6 +2142,7 @@ def api_run_gamma_strategy(request: HttpRequest) -> JsonResponse:
                 {
                     "direction": s.direction.value,
                     "strength": round(s.strength * 100, 1),
+                    "generated_at": datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d %H:%M:%S IST"),
                     "reason": s.reason,
                     "target_delta": s.target_delta,
                     "min_dte": s.min_dte,

@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from datetime import datetime, time as dtime
+from datetime import datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -297,6 +297,7 @@ class AutoTrader:
                     sig_payload = {
                         "signal_key": signal_log.make_key(sym, data_date, direction),
                         "data_date": data_date,
+                        "generated_at": datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d %H:%M:%S IST"),
                         "underlying": sym,
                         "direction": direction,
                         "confidence_pct": round(sig.strength * 100, 1),

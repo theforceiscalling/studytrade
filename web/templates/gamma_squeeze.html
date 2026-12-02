@@ -308,7 +308,7 @@
                                 </div>
                                 {% endif %}
 
-                                <div class="small text-secondary mt-2" style="font-size: 0.72rem;">Target Delta: <strong>{{ sig.target_delta }}</strong> | Expiry Horizon: <strong>{{ sig.min_dte }}-{{ sig.max_dte }} DTE</strong></div>
+                                <div class="small text-secondary mt-2" style="font-size: 0.72rem;">Target Delta: <strong>{{ sig.target_delta }}</strong> | Expiry Horizon: <strong>{{ sig.min_dte }}-{{ sig.max_dte }} DTE</strong> | Generated: <strong>{{ sig.generated_at }}</strong></div>
                             </div>
                         {% endfor %}
                     {% else %}
@@ -728,7 +728,7 @@
                             </div>
                             <div class="small text-light mt-2"><strong>Trigger Reason:</strong> ${sig.reason}</div>
                             ${recHtml}
-                            <div class="small text-secondary mt-2" style="font-size: 0.72rem;">Target Delta: <strong>${sig.target_delta}</strong> | Expiry Horizon: <strong>${sig.min_dte}-${sig.max_dte} DTE</strong></div>
+                            <div class="small text-secondary mt-2" style="font-size: 0.72rem;">Target Delta: <strong>${sig.target_delta}</strong> | Expiry Horizon: <strong>${sig.min_dte}-${sig.max_dte} DTE</strong>${sig.generated_at ? ` | Generated: <strong>${sig.generated_at}</strong>` : ''}</div>
                         </div>
                     `;
                 });

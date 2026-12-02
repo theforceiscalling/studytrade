@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import requests
@@ -19,6 +20,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 logger = logging.getLogger("studytrade.telegram")
+IST = timezone(timedelta(hours=5, minutes=30))
 
 TELEGRAM_API_BASE = "https://api.telegram.org/bot{token}/sendMessage"
 
@@ -74,10 +76,14 @@ def notify_signal_detected(signal: dict[str, Any]) -> bool:
     stop_loss = float(signal.get("stop_loss_price") or 0.0)
     cap = float(signal.get("capital_required", 0.0) or 0.0)
     reason = html.escape(str(signal.get("reason") or ""))
+    generated_at = html.escape(
+        str(signal.get("generated_at") or signal.get("detected_at") or datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"))
+    )
 
     text = (
         f"<b>StudyTrade Signal Detected</b>\n"
         f"<b>{sym}</b> — <code>{direction}</code> ({conf:.1f}%)\n"
+        f"Generated: <code>{generated_at}</code>\n"
         f"Contract: <code>{contract}</code> (Exp: {expiry})\n"
         f"Spot: ₹{spot:,.2f} | Entry/LTP: ₹{entry:,.2f}\n"
         f"Target: ₹{target:,.2f} | Stop Loss: ₹{stop_loss:,.2f}\n"
