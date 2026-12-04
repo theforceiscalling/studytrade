@@ -300,7 +300,6 @@ class AutoTrader:
                     sig_payload = {
                         "signal_key": signal_log.make_key(sym, data_date, direction),
                         "data_date": data_date,
-                        "generated_at": datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d %H:%M:%S IST"),
                         "underlying": sym,
                         "direction": direction,
                         "confidence_pct": round(sig.strength * 100, 1),
@@ -320,7 +319,10 @@ class AutoTrader:
                     if signal_id is None:
                         continue  # already seen and handled in an earlier cycle
 
-                    notify_signal_detected(sig_payload)
+                    notify_signal_detected({
+                        **sig_payload,
+                        "generated_at": datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d %H:%M:%S IST"),
+                    })
 
                     skip = None
                     if not auto_buy_on:
