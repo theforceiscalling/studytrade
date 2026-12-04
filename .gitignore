@@ -44,3 +44,5 @@ data/paper_journal.db*
 data/live_signals.db
 data/live_signals.db*
 data/bhavcopy/
+
+market-lab/
